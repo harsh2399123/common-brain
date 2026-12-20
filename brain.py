@@ -19,7 +19,7 @@
   brain.py hook <claude|codex>                    hook entry point (reads the hook JSON on stdin)
 
 Both agents send the same hook JSON (session_id, cwd, hook_event_name, prompt,
-last_assistant_message), so one script serves both. Python 3.9+, standard library only.
+last_assistant_message), so one script serves both. Python 3.10+, standard library only.
 Set COMMON_BRAIN to keep the brain somewhere other than ~/common-brain.
 """
 import json

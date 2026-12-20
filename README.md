@@ -55,7 +55,7 @@ Codex asks you to trust new hooks the first time a session runs them. Approve th
 
 Prefer to read it first? Clone the repo and run `sh install.sh --local`.
 
-**Requirements:** macOS or Linux, Python 3.9 or newer (standard library only, nothing to `pip install`), and
+**Requirements:** macOS or Linux, Python 3.10 or newer (standard library only, nothing to `pip install`), and
 Claude Code and/or the Codex CLI with hooks support.
 
 ## Use

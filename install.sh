@@ -17,8 +17,8 @@ BIN="${COMMON_BRAIN_BIN:-$HOME/.local/bin}"
 say() { printf '%s\n' "$*"; }
 fail() { say "common-brain: $*" >&2; exit 1; }
 
-command -v python3 >/dev/null 2>&1 || fail "needs python3 (3.9 or newer)"
-python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || fail "python3 is older than 3.9"
+command -v python3 >/dev/null 2>&1 || fail "needs python3 (3.10 or newer)"
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' || fail "python3 is older than 3.10"
 
 mkdir -p "$DEST" "$BIN"
 if [ "${1:-}" = "--local" ]; then

@@ -246,6 +246,72 @@ class BrainTest(unittest.TestCase):
         self.assertIn("dark ☾", real.read_text())
         self.assertIn("hook claude", real.read_text())
 
+    # ------------------------------------------------------------ images through Codex, brief for any LLM
+    def fake_codex(self, mode="save"):
+        tools = self.home / "fakebin"
+        tools.mkdir(exist_ok=True)
+        f = tools / "codex"
+        f.write_text(f"""#!{sys.executable}
+import os, re, sys, pathlib
+args = sys.argv[1:]
+cwd = pathlib.Path(args[args.index("-C") + 1])
+name = re.search(r"`([^`]+)`", args[-1]).group(1)
+png = bytes.fromhex("89504e470d0a1a0a")
+if "{mode}" == "save":
+    (cwd / name).write_bytes(png)
+elif "{mode}" == "store":
+    d = pathlib.Path(os.environ["CODEX_HOME"]) / "generated_images" / "run1"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "ig_abc.png").write_bytes(png)
+else:
+    print("usage limit reached", file=sys.stderr); sys.exit(1)
+""")
+        f.chmod(0o755)
+        self.env["PATH"] = f"{tools}:{os.environ.get('PATH', '')}"
+        self.env["CODEX_HOME"] = str(self.home / ".codex")
+
+    def test_image_saved_and_noted_in_brain(self):
+        self.run_ok("add-stack", "shop", "--path", str(self.proj))
+        self.fake_codex("save")
+        out = self.run_ok("image", "a red circle on white", "--out", "art/red.png", cwd=self.proj)
+        self.assertTrue((self.proj / "art" / "red.png").exists())
+        self.assertIn("art/red.png", out)
+        trace = next((self.brain / "stacks/shop/handoffs").glob("trace-*.md")).read_text()
+        self.assertIn("image: a red circle on white", trace)
+
+    def test_image_taken_from_codex_store(self):
+        self.fake_codex("store")
+        self.run_ok("image", "a blue square", "--out", "sq.png", cwd=self.proj)
+        self.assertTrue((self.proj / "sq.png").exists())
+
+    def test_image_reports_codex_failure(self):
+        self.fake_codex("fail")
+        r = self.run_brain("image", "anything", "--out", "x.png", cwd=self.proj)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("usage limit reached", r.stderr)
+        self.assertFalse((self.proj / "x.png").exists())
+
+    def test_image_needs_codex(self):
+        self.env["PATH"] = str(self.home)  # no codex here
+        r = self.run_brain("image", "anything", cwd=self.proj)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("codex login", r.stderr)
+
+    def test_claude_hears_about_images_only_with_codex(self):
+        self.run_ok("add-stack", "shop", "--path", str(self.proj))
+        self.env["PATH"] = str(self.home)
+        self.assertNotIn("Need an image", self.hook("claude", "SessionStart", "s1", self.proj, source="startup"))
+        self.fake_codex("save")
+        self.assertIn("Need an image", self.hook("claude", "SessionStart", "s2", self.proj, source="startup"))
+
+    def test_brief_for_any_llm(self):
+        self.run_ok("add-stack", "shop", "--path", str(self.proj))
+        (self.brain / "stacks/shop/status.md").write_text("# status\nCheckout page half done\n")
+        out = self.run_ok("brief", cwd=self.proj)
+        self.assertIn("Continue this work", out)
+        self.assertIn("Checkout page half done", out)
+        self.assertIn("Checkout page half done", self.run_ok("brief", "shop"))
+
     def test_installer_local(self):
         r = subprocess.run(["sh", str(ROOT / "install.sh"), "--local"], capture_output=True, text=True,
                            env=dict(self.env, COMMON_BRAIN_HOME=str(self.home / "app"), COMMON_BRAIN_BIN=str(self.home / "bin")))

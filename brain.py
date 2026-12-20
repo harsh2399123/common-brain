@@ -15,6 +15,9 @@
   brain.py handoff --stack S --agent A --task "..." [--project P] [--also S2,S3]
                    [--session SID] [--body-file F]   (body from stdin if no file)
   brain.py recent [stack] [--days N]              what both agents did lately
+  brain.py image "what to draw" [--out FILE] [--ref IMG]...
+                                                  have Codex draw it with your ChatGPT plan and save it here
+  brain.py brief [stack|path]                     the whole picture as one text, for any other LLM or chat
   brain.py sync                                   git add, commit, pull --rebase, push
   brain.py hook <claude|codex>                    hook entry point (reads the hook JSON on stdin)
 
@@ -119,7 +122,8 @@ Two agents, separate processes, one brain. Nothing transfers between them except
 
 ## Working in parallel
 - Never both agents on the same files at once: split by folder, or give one agent a `git worktree`.
-- One agent can make assets (for example Codex generating images) while the other builds with them.
+- One agent can make assets while the other builds with them. Images: Claude runs `common-brain image "..." --out <file>`,
+  Codex draws it with the ChatGPT plan, and the file lands in the project.
   The handoff says what was made and where it was saved.
 
 ## Rules of the brain
@@ -454,6 +458,8 @@ def _hook(agent, ev):
         else:
             out.append(ask_text(agent, sid, info))
             out.append(context_global())
+        if agent == "claude":
+            out.append(image_hint())
 
     elif name == "UserPromptSubmit":
         (d / "last-prompt").write_text(squash(ev.get("prompt", ""), 400) + "\n")
@@ -862,6 +868,101 @@ def sync():
     print("brain: synced")
 
 
+# --------------------------------------------------------------- images through Codex
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def image_hint():
+    if not shutil.which("codex"):
+        return ""
+    return (f"[common-brain] Need an image? Codex draws it with the user's ChatGPT plan: "
+            f"python3 {SCRIPT} image \"<what to draw>\" --out <path/name.png> [--ref <image>] "
+            f"(one image per call, a few minutes each).")
+
+
+def image(argv):
+    out, refs, words, i = None, [], [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-o", "--out", "-i", "--ref") and i + 1 < len(argv):
+            if a in ("-o", "--out"):
+                out = argv[i + 1]
+            else:
+                refs.append(argv[i + 1])
+            i += 2
+            continue
+        words.append(a)
+        i += 1
+    brief = " ".join(words).strip()
+    if not brief:
+        sys.exit('usage: common-brain image "what to draw" [--out path/name.png] [--ref image.png]...')
+    codex = shutil.which("codex")
+    if not codex:
+        sys.exit("common-brain image needs the Codex CLI, signed in with your ChatGPT account (Plus or higher):\n"
+                 "  npm install -g @openai/codex && codex login")
+    if not out:
+        slug = re.sub(r"[^a-z0-9]+", "-", brief.lower()).strip("-")[:40].strip("-") or "image"
+        out = f"{slug}-{time.strftime('%Y%m%d-%H%M%S')}.png"
+    outp = Path(out).expanduser()
+    outp = outp if outp.is_absolute() else Path.cwd() / outp
+    if outp.suffix.lower() not in IMAGE_EXT:
+        sys.exit("--out must end in .png, .jpg or .webp")
+    if outp.exists():
+        sys.exit(f"{outp} already exists; choose another --out")
+    for r in refs:
+        if not Path(r).expanduser().is_file():
+            sys.exit(f"no such reference image: {r}")
+    outp.parent.mkdir(parents=True, exist_ok=True)
+    gen = Path(os.environ.get("CODEX_HOME", str(HOME / ".codex"))).expanduser() / "generated_images"
+    prompt = (f"$imagegen Create ONE new image and save it in the current directory as `{outp.name}`. "
+              "Do not create, change or delete any other file. "
+              + ("Use the attached image(s) as the reference. " if refs else "") + f"Brief: {brief}")
+    cmd = [codex, "exec", "--skip-git-repo-check", "-s", "workspace-write", "-C", str(outp.parent)]
+    for r in refs:
+        cmd += ["-i", str(Path(r).expanduser().resolve())]
+    cmd.append(prompt)
+    print(f"common-brain: Codex is drawing {outp.name} (usually 1 to 3 minutes)...", file=sys.stderr)
+    start = time.time()
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=_env_int("BRAIN_IMAGE_TIMEOUT", 900))
+    except subprocess.TimeoutExpired:
+        sys.exit("Codex did not finish within 15 minutes; nothing was saved")
+    if not outp.exists() and gen.exists():
+        # Codex keeps a copy of everything it draws; take the newest one from this run.
+        new = sorted((f for f in gen.rglob("*") if f.is_file() and f.suffix.lower() in IMAGE_EXT
+                      and f.stat().st_mtime >= start - 1), key=lambda f: f.stat().st_mtime)
+        if new:
+            if new[-1].suffix.lower() != outp.suffix.lower():
+                outp = outp.with_suffix(new[-1].suffix.lower())
+            shutil.copy2(new[-1], outp)
+    if not outp.exists():
+        tail = "\n".join((r.stderr or r.stdout or "").strip().splitlines()[-6:])
+        sys.exit(f"Codex did not produce an image (exit {r.returncode}). Its last words:\n{tail}")
+    print(outp)
+    try:  # leave a line in the brain, so the other agent sees the new asset
+        info = resolve(str(outp.parent)) if INDEX.exists() else {}
+        st = info.get("stack")
+        if st and st != "none" and "|" not in st and (BRAIN / "stacks" / st).exists():
+            append_trace(st, "codex", "image", info.get("project"), f"image: {brief}", f"saved {outp}")
+    except Exception:
+        pass
+
+
+def brief_cmd(argv):
+    need_brain()
+    arg = argv[0] if argv and not argv[0].startswith("--") else None
+    if arg in stack_ids():
+        stack, project = arg, _opt(argv, "--project")
+    else:
+        info = resolve(arg)
+        stack, project = info.get("stack"), info.get("project")
+        if not stack or stack == "none" or "|" in stack:
+            sys.exit(f"no single stack for {arg or os.getcwd()}; name one: {', '.join(stack_ids()) or '(none yet)'}")
+    sys.stdout.write(f"Project brief from common-brain (stack {stack}). Continue this work from here.\n\n")
+    sys.stdout.write(context(stack, project, full=True))
+
+
 # --------------------------------------------------------------- main
 def main():
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
@@ -908,6 +1009,10 @@ def main():
         handoff(rest)
     elif cmd == "sync":
         sync()
+    elif cmd == "image":
+        image(rest)
+    elif cmd == "brief":
+        brief_cmd(rest)
     elif cmd == "recent":
         need_brain()
         days = int(_opt(rest, "--days", "2"))
